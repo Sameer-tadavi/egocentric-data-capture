@@ -1,89 +1,45 @@
 #!/usr/bin/env python3
 """
-Capture Daemon — entry point, runs on Pi boot as systemd service.
+Capture Daemon V2 — entry point, runs on Pi boot as systemd service.
 
-Starts the FastAPI web server and watches GPIO buttons.
-Physical buttons hit the same HTTP endpoints as the UI buttons.
+Starts the FastAPI web server and the hardware GPIO controller.
 
-Wiring:
-  Button 1 (FOV Check)  : GPIO 17 (Pin 11) → GND (Pin 9)
-  Button 2 (Start Rec)  : GPIO 27 (Pin 13) → GND (Pin 14)
+Wiring (BCM numbering):
+  START Button  : GPIO17 (Pin 11) → GND (Pin 6)   — starts recording
+  STOP  Button  : GPIO27 (Pin 13) → GND (Pin 6)   — stops  recording
+  Green LED     : GPIO22 (Pin 15) → 220Ω → GND    — recording + hands OK
+  Red   LED     : GPIO23 (Pin 16) → 220Ω → GND    — idle or hands missing
+  Active Buzzer : GPIO24 (Pin 18) → GND            — continuous alert
 """
-import sys, os, time, signal, threading, logging, requests
+import sys, os, signal, threading, logging
 
-# Make capture package importable from repo root
 sys.path.insert(0, os.path.dirname(__file__))
-
-from capture.config import PIN_FOV_CHECK, PIN_START_REC, DEBOUNCE_S, UI_PORT
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-    ]
+    format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
 )
 log = logging.getLogger("daemon")
 
-BASE_URL = f"http://127.0.0.1:{UI_PORT}"
+from capture.config import UI_PORT
+from capture.hardware.gpio_controller import GPIOController
 
-# ── GPIO ──────────────────────────────────────────────────────────
-try:
-    import lgpio
-    h = lgpio.gpiochip_open(0)
-    lgpio.gpio_claim_input(h, PIN_FOV_CHECK, lgpio.SET_PULL_UP)
-    lgpio.gpio_claim_input(h, PIN_START_REC, lgpio.SET_PULL_UP)
-    GPIO_OK = True
-    log.info(f"GPIO ready — FOV=GPIO{PIN_FOV_CHECK}  START=GPIO{PIN_START_REC}")
-except Exception as e:
-    log.warning(f"GPIO unavailable: {e} — buttons disabled, use web UI only")
-    GPIO_OK = False
-    h = None
+# ── Instantiate hardware controller ───────────────────────────────
+_ctrl = GPIOController()
+
+# ── Register controller with server BEFORE server is imported ─────
+# server.py reads _gpio_controller at import-time via set_gpio_controller()
+from capture.ui import server as ui_server
+ui_server.set_gpio_controller(_ctrl)
 
 _daemon_stop = threading.Event()
 
 
-def _post(path: str):
-    try:
-        r = requests.post(f"{BASE_URL}{path}", timeout=3)
-        log.info(f"GPIO → {path}: {r.status_code}")
-    except Exception as e:
-        log.warning(f"GPIO → {path} failed: {e}")
-
-
-def gpio_loop():
-    if not GPIO_OK: return
-    prev_fov   = prev_start = 1
-    last_fov   = last_start = 0
-
-    while not _daemon_stop.is_set():
-        now = time.time()
-        try:
-            cur_fov   = lgpio.gpio_read(h, PIN_FOV_CHECK)
-            cur_start = lgpio.gpio_read(h, PIN_START_REC)
-        except Exception as e:
-            log.error(f"GPIO read error: {e}"); time.sleep(0.5); continue
-
-        # Falling edge = button press
-        if prev_fov == 1 and cur_fov == 0 and (now - last_fov) > DEBOUNCE_S:
-            last_fov = now
-            log.info("Button 1 pressed → FOV check")
-            threading.Thread(target=_post, args=("/gpio/fov",), daemon=True).start()
-
-        if prev_start == 1 and cur_start == 0 and (now - last_start) > DEBOUNCE_S:
-            last_start = now
-            log.info("Button 2 pressed → start recording")
-            threading.Thread(target=_post, args=("/gpio/start",), daemon=True).start()
-
-        prev_fov   = cur_fov
-        prev_start = cur_start
-        time.sleep(0.01)
-
-
 def shutdown(signum, frame):
-    log.info("Shutting down daemon...")
+    log.info("Daemon: shutdown signal received")
     _daemon_stop.set()
-    if GPIO_OK: lgpio.gpiochip_close(h)
+    _ctrl.shutdown()
     sys.exit(0)
 
 
@@ -91,17 +47,18 @@ def main():
     signal.signal(signal.SIGINT,  shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    log.info("=" * 50)
-    log.info("Egocentric Capture Daemon starting")
-    log.info(f"Web UI: http://localhost:{UI_PORT}")
-    log.info("=" * 50)
+    log.info("=" * 56)
+    log.info("  Egocentric Capture V2 Daemon")
+    log.info(f"  Web UI : http://localhost:{UI_PORT}")
+    log.info("  Session: sequential 1-min segments")
+    log.info("=" * 56)
 
-    # GPIO in background
-    threading.Thread(target=gpio_loop, daemon=True).start()
+    # Start GPIO button polling loop in background
+    t = threading.Thread(target=_ctrl.run, daemon=True, name="gpio-loop")
+    t.start()
 
-    # Start web server (blocks)
-    from capture.ui.server import run
-    run()
+    # Start FastAPI (blocks)
+    ui_server.run()
 
 
 if __name__ == "__main__":

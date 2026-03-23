@@ -1,5 +1,6 @@
 """
 Central config — edit this file only for hardware changes.
+V2: 30-min session → sequential 1-min segments with wrist checks.
 """
 import os
 
@@ -16,25 +17,55 @@ KREO_W       = 1280
 KREO_H       = 720
 
 # ── Capture settings ──────────────────────────────────────────────
-FPS              = 30
-CAPTURE_DURATION = 60          # seconds — fixed 1-minute sessions
-FOV_CHECK_SECS   = 5           # duration of pre-capture FOV check
+FPS                  = 30
+SEGMENT_DURATION     = 60          # seconds per video segment (default 1 min)
+SESSION_DURATION     = 1800        # seconds total session (default 30 min)
+FOV_CHECK_SECS       = 5           # duration of initial FOV check
 
-# ── FOV check ─────────────────────────────────────────────────────
-# Minimum number of frames (out of FOV_CHECK_SECS * FPS) where
-# at least one hand must be detected to pass the check
-FOV_MIN_DETECTION_FRAMES = 10  # ~30% of 5s at 30fps
+# ── FOV / wrist check ────────────────────────────────────────────
+FOV_MIN_DETECTION_FRAMES = 10      # ~30% of 5s at 30fps for initial check
+YOLO_MODEL_PATH    = os.path.expanduser("~/models/yolov8n-pose.pt")
+YOLO_CONF_THRESH   = 0.3
+# Wrist keypoint indices in COCO-pose: 9=left_wrist, 10=right_wrist
+WRIST_KP_INDICES   = [9, 10]
+WRIST_KP_CONF      = 0.3          # min keypoint confidence
+
+# HSV fallback skin detection
+SKIN_LOWER      = (0,   20,  70)
+SKIN_UPPER      = (20, 255, 255)
+MIN_REGION_PX   = 800
+MIN_REGIONS     = 2
 
 # ── GPIO pins ─────────────────────────────────────────────────────
-PIN_FOV_CHECK = 17    # button 1 — start FOV check  (GPIO17, Pin 11)
-PIN_START_REC = 27    # button 2 — start recording  (GPIO27, Pin 13)
-DEBOUNCE_S    = 0.05
+# Buttons (INPUT, internal pull-up, press = LOW / falling edge)
+PIN_START_BTN  = 17   # GPIO17, Physical Pin 11 — START recording
+PIN_STOP_BTN   = 27   # GPIO27, Physical Pin 13 — STOP recording
+
+# Outputs
+PIN_LED_GREEN  = 22   # GPIO22, Physical Pin 15 — Green LED (recording + hands OK)
+PIN_LED_RED    = 23   # GPIO23, Physical Pin 16 — Red LED (idle or hands missing)
+PIN_BUZZER     = 24   # GPIO24, Physical Pin 18 — Active buzzer (hands missing)
+
+# Debounce window for buttons (seconds)
+DEBOUNCE_S     = 0.25
 
 # ── Web UI ────────────────────────────────────────────────────────
 UI_HOST = "0.0.0.0"
 UI_PORT = 8080
 
+# ── Orbbec stream (FOV check binary) ─────────────────────────────
+ORBBEC_STREAM    = "/mnt/ssd/OrbbecSDK_Pi5/orbbec_stream"
+ORBBEC_STREAM_LIB = "/opt/OrbbecSDK/lib"
+
+# ── S3 upload ─────────────────────────────────────────────────────
+S3_BUCKET        = "egocentric-datacollection1"
+S3_PREFIX        = "captures/"
+S3_MAX_RETRIES   = 3
+S3_RETRY_DELAY   = 10             # seconds between retries
+
 # ── Combined grid tile size ───────────────────────────────────────
 TILE_W = 640
 TILE_H = 360
-ORBBEC_RGB_DEVICE = '/dev/video_kreo_1'
+
+# ── MCAP conversion ──────────────────────────────────────────────
+MCAP_ENABLED_DEFAULT = False       # toggle from UI
